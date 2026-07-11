@@ -5,6 +5,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from src.agents.contract_check import check_invoice_against_contract
+from src.agents.history_check import check_consistency_with_history, suggest_consistent_fields
 from src.config import ConfigError, load_api_key, load_soonie_config, load_zefix_credentials
 from src.extract import extract_contract_fields
 from src.ingest import IngestError, archive_contract, compute_sha256, extract_text
@@ -15,7 +17,7 @@ from src.invoice import (
     generate_invoice,
     open_file,
 )
-from src.ledger import append_record, find_duplicate, next_invoice_number
+from src.ledger import append_record, find_duplicate, find_prior_for_counterpart, next_invoice_number
 from src.registry import RegistryError, compare_to_contract, is_valid_uid, lookup_company, normalize_uid
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -34,19 +36,57 @@ except ConfigError as e:
     st.error(str(e))
     st.stop()
 
-invoicing_cfg = soonie_config["invoicing"]
-vat_treatment_options = ["swiss_8_1", "none", "reverse_charge"]
+profile_ids = list(soonie_config["profiles"].keys())
+profile_labels = {pid: soonie_config["profiles"][pid]["label"] for pid in profile_ids}
+
+
+def _on_profile_change():
+    inv = soonie_config["profiles"][st.session_state["billing_profile_id"]]["invoicing"]
+    st.session_state["invoice_no"] = next_invoice_number(LEDGER_PATH, inv["number_pattern"], date.today().year)
+    st.session_state["payment_reference"] = st.session_state["invoice_no"]
+    st.session_state["vat_treatment"] = inv["default_vat_treatment"]
+    st.session_state["vat_rate"] = float(inv["default_vat_rate"])
+    if st.session_state.get("currency") not in inv["allowed_currencies"]:
+        default_currency = soonie_config["default_currency"]
+        st.session_state["currency"] = (
+            default_currency if default_currency in inv["allowed_currencies"] else inv["allowed_currencies"][0]
+        )
+
+
+st.session_state.setdefault("billing_profile_id", soonie_config.get("default_profile", profile_ids[0]))
+st.selectbox(
+    "Billing as",
+    profile_ids,
+    format_func=lambda pid: profile_labels[pid],
+    key="billing_profile_id",
+    on_change=_on_profile_change,
+)
+profile = soonie_config["profiles"][st.session_state["billing_profile_id"]]
+
+invoicing_cfg = {
+    **profile["invoicing"],
+    "supported_currencies": profile["invoicing"]["allowed_currencies"],
+    "default_currency": soonie_config["default_currency"],
+}
+vat_treatment_options = profile["invoicing"]["allowed_vat_treatments"]
 vat_treatment_labels = {"swiss_8_1": "8.1% Swiss", "none": "None", "reverse_charge": "Reverse charge"}
 
-with st.expander("Soonie AG constants (from config/soonie.yaml)"):
-    st.json(soonie_config)
+with st.expander(f"{profile['label']} constants (from config/soonie.yaml)"):
+    st.json(profile)
 
 
 def _f(field):
-    """Read a {value, confidence} extraction field, tolerating missing data."""
-    if not field:
+    """Read a {value, confidence} extraction field, tolerating missing data.
+
+    Also accepts a plain (unwrapped) value for fields the schema no longer wraps
+    (see src/extract.py's _field vs _plain) — those are treated as high confidence
+    since nothing in the UI surfaces their confidence anyway.
+    """
+    if field is None:
         return None, "low"
-    return field.get("value"), field.get("confidence", "low")
+    if isinstance(field, dict):
+        return field.get("value"), field.get("confidence", "low")
+    return field, "high"
 
 
 def _confidence_caption(confidence):
@@ -56,29 +96,23 @@ def _confidence_caption(confidence):
 
 def _seed_defaults():
     defaults = {
-        "counterpart_name": "HeyLight AG",
+        "counterpart_name": "",
         "counterpart_attn": "",
         "counterpart_email": "",
-        "counterpart_address": "c/o Berney Associés SA\nRue du Nant 8\n1207 Geneva, Switzerland",
-        "counterpart_is_swiss": True,
+        "counterpart_address": "",
+        "counterpart_is_swiss": False,
         "counterpart_uid": "",
-        "concerns": "Concerns: Consulting Agreement between HeyLight AG and Soonie AG dated 2 July 2026",
-        "reference_text": "Consulting Agreement dated 2 July 2026",
-        "tranche_label": "30pct",
-        "item_description": (
-            "Advisory and consulting services under the Consulting Agreement — "
-            "tranche payable upon execution of the Agreement."
-        ),
-        "item_reference": "Art. 5.4(i)",
-        "item_amount": 31500.0,
+        "concerns": "",
+        "reference_text": "",
+        "tranche_label": "",
+        "item_description": "",
+        "item_reference": "",
+        "item_amount": 0.0,
         "currency": invoicing_cfg["default_currency"],
         "vat_treatment": invoicing_cfg["default_vat_treatment"],
         "vat_rate": float(invoicing_cfg["default_vat_rate"]),
-        "due_date_text": "Within 15 days of the execution of the Agreement (Art. 5.4(i))",
-        "payment_terms_text": (
-            "Payable by bank transfer within 15 days of the execution of the Agreement, "
-            "per Art. 5.4(i) of the Consulting Agreement."
-        ),
+        "due_date_text": "",
+        "payment_terms_text": "",
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -147,6 +181,60 @@ def _seed_from_tranche(extraction, tranche_idx):
         st.session_state["vat_rate"] = float(vat_rate)
 
 
+def _apply_history_consistency(counterpart_name):
+    """Auto-adjust the draft's free-text fields (concerns, references, description,
+    due-date/payment-terms wording) to match the most recent prior invoice issued to
+    this counterpart. Runs automatically — triggered by contract extraction, tranche
+    switching, and manual counterpart entry — with no button to click.
+
+    Silently leaves the draft untouched if there's no prior invoice for this
+    counterpart, its file is missing, or the API call fails: this only ever proposes
+    edits and must never block the form.
+    """
+    if not counterpart_name or not counterpart_name.strip():
+        st.session_state["history_consistency_summary"] = None
+        return
+    prior_records = find_prior_for_counterpart(LEDGER_PATH, counterpart_name)
+    if not prior_records:
+        st.session_state["history_consistency_summary"] = None
+        return
+    prior_path = Path(prior_records[0]["file_path"])
+    if not prior_path.exists():
+        st.session_state["history_consistency_summary"] = None
+        return
+    try:
+        prior_text = extract_text(prior_path)
+    except IngestError:
+        st.session_state["history_consistency_summary"] = None
+        return
+
+    draft_fields = {
+        "concerns": st.session_state.get("concerns", ""),
+        "reference_text": st.session_state.get("reference_text", ""),
+        "item_description": st.session_state.get("item_description", ""),
+        "due_date_text": st.session_state.get("due_date_text", ""),
+        "payment_terms_text": st.session_state.get("payment_terms_text", ""),
+        "item_amount": st.session_state.get("item_amount", 0.0),
+        "currency": st.session_state.get("currency", ""),
+        "item_reference": st.session_state.get("item_reference", ""),
+        "tranche_label": st.session_state.get("tranche_label", ""),
+        "invoice_date": date.today().isoformat(),
+    }
+    result = suggest_consistent_fields(prior_text, draft_fields, api_key)
+    if result is None:
+        st.session_state["history_consistency_summary"] = None
+        return
+    if result.get("changed"):
+        st.session_state["concerns"] = result["concerns"]
+        st.session_state["reference_text"] = result["reference_text"]
+        st.session_state["item_description"] = result["item_description"]
+        st.session_state["due_date_text"] = result["due_date_text"]
+        st.session_state["payment_terms_text"] = result["payment_terms_text"]
+        st.session_state["history_consistency_summary"] = result["changes_summary"]
+    else:
+        st.session_state["history_consistency_summary"] = []
+
+
 def _seed_from_extraction(extraction):
     counterpart = extraction["counterpart"]
     legal_name, _ = _f(counterpart["legal_name"])
@@ -168,6 +256,7 @@ def _seed_from_extraction(extraction):
     st.session_state["registry_check"] = None
 
     _seed_from_tranche(extraction, 0)
+    _apply_history_consistency(st.session_state.get("counterpart_name", ""))
 
 
 st.header("1. Contract (optional)")
@@ -198,7 +287,8 @@ if st.button("Extract fields from contract", disabled=uploaded is None):
         else:
             st.session_state.extraction = result
             st.session_state.selected_tranche_idx = 0
-            _seed_from_extraction(result)
+            with st.spinner("Matching wording to previous invoices for this counterpart..."):
+                _seed_from_extraction(result)
             st.rerun()
 
 extraction = st.session_state.extraction
@@ -217,6 +307,7 @@ if extraction and extraction["tranches"]:
 
     def _on_tranche_change():
         _seed_from_tranche(extraction, st.session_state["selected_tranche_idx"])
+        _apply_history_consistency(st.session_state.get("counterpart_name", ""))
 
     st.radio(
         "Which tranche is this invoice for?",
@@ -232,10 +323,14 @@ current_tranche = (
     else None
 )
 
+def _on_counterpart_name_change():
+    _apply_history_consistency(st.session_state.get("counterpart_name", ""))
+
+
 st.header("2. Counterpart")
 col1, col2 = st.columns(2)
 with col1:
-    counterpart_name = st.text_input("Legal name", key="counterpart_name")
+    counterpart_name = st.text_input("Legal name", key="counterpart_name", on_change=_on_counterpart_name_change)
     if extraction:
         _confidence_caption(_f(extraction["counterpart"]["legal_name"])[1])
     counterpart_attn = st.text_input("Attention contact", key="counterpart_attn")
@@ -291,6 +386,15 @@ if counterpart_is_swiss:
             f"Registry status: {registry_check.get('registry_status') or 'unknown'} · "
             f"Canton: {registry_check.get('registry_canton') or 'unknown'}"
         )
+
+history_consistency_summary = st.session_state.get("history_consistency_summary")
+if history_consistency_summary:
+    st.info(
+        "✏️ Adjusted wording below to match the previous invoice for this counterpart:\n"
+        + "\n".join(f"- {change}" for change in history_consistency_summary)
+    )
+elif history_consistency_summary == []:
+    st.caption("✅ Wording already consistent with the previous invoice for this counterpart.")
 
 st.header("3. Contract & billing period")
 concerns = st.text_area("Concerns line", key="concerns")
@@ -412,11 +516,12 @@ if st.button(
     }
 
     try:
-        path, subtotal, vat_amount, total_due = generate_invoice(form_data, soonie_config, OUTPUT_DIR)
+        path, subtotal, vat_amount, total_due = generate_invoice(form_data, profile, OUTPUT_DIR)
         append_record(
             LEDGER_PATH,
             {
                 "invoice_no": invoice_no,
+                "biller_profile": st.session_state["billing_profile_id"],
                 "counterpart": counterpart_name,
                 "tranche_label": tranche_label,
                 "article_reference": item_reference,
@@ -447,3 +552,64 @@ if st.button(
             open_file(path)
         except OSError:
             st.info("Couldn't open the file automatically — find it in the output/ folder.")
+
+        st.subheader("Consistency check")
+        contract_result = None
+        history_result = None
+        prior_records = find_prior_for_counterpart(LEDGER_PATH, counterpart_name, exclude_invoice_no=invoice_no)
+
+        with st.spinner("Checking invoice against contract and invoicing history..."):
+            if st.session_state.contract_meta:
+                try:
+                    contract_text_for_check = extract_text(Path(st.session_state.contract_meta["path"]))
+                except IngestError:
+                    contract_text_for_check = None
+                if contract_text_for_check:
+                    contract_result = check_invoice_against_contract(
+                        contract_text_for_check,
+                        {
+                            "currency": currency,
+                            "amount": item_amount,
+                            "article_reference": item_reference,
+                            "due_date_text": due_date_text,
+                            "vat_treatment": vat_treatment,
+                            "vat_rate": vat_rate,
+                        },
+                        api_key,
+                    )
+
+            if prior_records:
+                prior_path = Path(prior_records[0]["file_path"])
+                try:
+                    prior_text = extract_text(prior_path) if prior_path.exists() else None
+                    new_text = extract_text(path)
+                except IngestError:
+                    prior_text = new_text = None
+                if prior_text and new_text:
+                    history_result = check_consistency_with_history(prior_text, new_text, api_key)
+
+        if contract_result:
+            field_labels = [
+                ("amount", "Amount"),
+                ("article_reference", "Article reference"),
+                ("due_date", "Due date"),
+                ("vat", "VAT"),
+            ]
+            for key, label in field_labels:
+                item = contract_result[key]
+                if item["match"]:
+                    st.success(f"✅ {label}: consistent with contract")
+                else:
+                    st.warning(f"⚠️ {label}: {item['note']}")
+        elif st.session_state.contract_meta:
+            st.caption("Contract consistency check unavailable (API error or timeout).")
+
+        if history_result:
+            if history_result["consistent"]:
+                st.success("✅ Consistent with the prior invoice format for this counterpart.")
+            else:
+                st.warning("⚠️ Formatting/wording drift vs. the prior invoice for this counterpart:")
+                for deviation in history_result["deviations"]:
+                    st.write(f"- {deviation}")
+        elif prior_records:
+            st.caption("Cross-invoice consistency check unavailable (API error or timeout).")

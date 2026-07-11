@@ -1,26 +1,73 @@
-soonie:
-  legal_name: "Your Company AG"
-  address:
-    line1: "c/o Your Name"
-    line2: "Street 1"
-    postal_code: "0000"
-    city: "City"
-    country: "Country"
-  register_number: "CHE-000.000.000"
-  vat_number: "CHE-000.000.000"
-  bank:
-    iban: "CHXXXXXXXXXXXXXXXXXXX"
-    bank_name: "Your Bank"
-    swift_bic: "XXXXXXXX"
-  signatory:
-    name: "Your Name"
-    title: "Board Member"
-    email: "you@example.com"
+default_profile: soonie_ag
 
-invoicing:
-  number_pattern: "S-{YYYY}-{NNN}"
-  number_reset: "yearly"
-  default_vat_rate: 0.081
-  default_vat_treatment: "swiss_8_1"   # one of: swiss_8_1, none, reverse_charge
-  supported_currencies: ["CHF", "EUR", "GBP"]
-  default_currency: "CHF"
+profiles:
+  soonie_ag:
+    label: "Your Company AG"
+    legal_name: "Your Company AG"
+    address:
+      line1: "c/o Your Name"
+      line2: "Street 1"
+      postal_code: "0000"
+      city: "City"
+      country: "Country"
+    register_number: "CHE-000.000.000"
+    vat_number: "CHE-000.000.000"
+    bank:
+      account_holder: "Your Company AG"
+      iban: "CHXXXXXXXXXXXXXXXXXXX"
+      bank_name: "Your Bank"
+      swift_bic: "XXXXXXXX"
+    signatory:
+      name: "Your Name"
+      title: "Board Member"
+      email: "you@example.com"
+    invoicing:
+      number_pattern: "S-{YYYY}-{NNN}"
+      number_reset: "yearly"
+      default_vat_rate: 0.081
+      default_vat_treatment: "swiss_8_1"   # one of: swiss_8_1, none, reverse_charge
+      allowed_vat_treatments: ["swiss_8_1", "none", "reverse_charge"]
+      allowed_currencies: ["CHF", "EUR", "GBP"]
+
+  # Optional second profile for billing personally instead of through a company.
+  # Delete this block entirely if you only ever bill through one entity.
+  # register_number/vat_number are left blank since an individual has neither —
+  # those lines are omitted from the generated document when blank.
+  your_name_personal:
+    label: "Your Name (personal)"
+    legal_name: "Your Name"
+    address:
+      line1: "Street 1"
+      line2: ""
+      postal_code: "0000"
+      city: "City"
+      country: "Country"
+    register_number: ""
+    vat_number: ""
+    # Use "banks" (plural, keyed by currency) instead of "bank" (singular) when
+    # different currencies pay into different real-world accounts.
+    banks:
+      CHF:
+        account_holder: "Your Name"
+        iban: "CHXXXXXXXXXXXXXXXXXXX"
+        bank_name: "Your Bank"
+        swift_bic: "XXXXXXXX"
+      GBP:
+        account_holder: "Your Name"
+        iban: "GBXXXXXXXXXXXXXXXXXX"
+        bank_name: "Your UK Bank, Address"
+        swift_bic: "XXXXXXXX"
+    signatory:
+      name: "Your Name"
+      title: ""
+      email: "you@example.com"
+    invoicing:
+      number_pattern: "YN-{YYYY}-{NNN}"
+      number_reset: "yearly"
+      default_vat_rate: 0.0
+      default_vat_treatment: "none"
+      allowed_vat_treatments: ["none"]
+      allowed_currencies: ["CHF", "GBP"]
+
+supported_currencies: ["CHF", "EUR", "GBP"]
+default_currency: "CHF"
