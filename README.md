@@ -21,11 +21,12 @@ the full requirements.
    ```
 2. **Add your API key** — copy `.env.example` to `.env` and set
    `ANTHROPIC_API_KEY=sk-ant-...`. The app refuses to start without it.
-3. **Check `config/soonie.yaml`** — this holds Soonie AG's legal name, address,
-   register/VAT numbers, bank details, signatory, and invoicing defaults
-   (number pattern, default VAT rate/treatment, supported currencies). Edit it
-   directly if any of these change; no restart of the file itself is needed,
-   just a page refresh.
+3. **Set up `config/soonie.yaml`** — copy `config/soonie.yaml.example` to
+   `config/soonie.yaml` (gitignored, since it holds real bank details) and
+   fill in Soonie AG's legal name, address, register/VAT numbers, bank
+   details, signatory, and invoicing defaults (number pattern, default VAT
+   rate/treatment, supported currencies). Edit it directly if any of these
+   change; no app restart needed, just a page refresh.
 4. **Reference invoice layout** — `Soonie_AG_Invoice_HeyLight_AG_30pct.docx` in
    the project root is the approved layout `templates/invoice_template.py` was
    built to match. It's only needed if you want to re-verify the template
@@ -80,7 +81,7 @@ soonie_invoice_generator/
 ├─ app.py                  # Streamlit UI and orchestration
 ├─ run.bat                 # Windows one-click launcher
 ├─ .env                    # ANTHROPIC_API_KEY (gitignored)
-├─ config/soonie.yaml      # Soonie AG constants + invoicing defaults
+├─ config/soonie.yaml      # Soonie AG constants + invoicing defaults (gitignored)
 ├─ src/
 │  ├─ config.py            # Loads soonie.yaml + .env
 │  ├─ ingest.py            # PDF/DOCX -> text, hashing, contract archival
