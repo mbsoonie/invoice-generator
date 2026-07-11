@@ -10,6 +10,11 @@ CONFIDENCE_ENUM = ["high", "medium", "low"]
 
 
 def _field(value_schema, nullable=False):
+    """Wrap a value schema as {value, confidence}. Reserved for the handful of fields
+    the review UI actually highlights on low confidence — see app.py's _confidence_caption
+    call sites. Wrapping every field previously made the compiled structured-output
+    grammar too large for the API to accept (400 "compiled grammar is too large");
+    fields nobody surfaces confidence for should stay plain (see _plain below)."""
     value = value_schema if not nullable else {"anyOf": [value_schema, {"type": "null"}]}
     return {
         "type": "object",
@@ -22,6 +27,10 @@ def _field(value_schema, nullable=False):
     }
 
 
+def _plain(value_schema, nullable=False):
+    return value_schema if not nullable else {"anyOf": [value_schema, {"type": "null"}]}
+
+
 _STR = {"type": "string"}
 _NUM = {"type": "number"}
 _BOOL = {"type": "boolean"}
@@ -29,10 +38,10 @@ _BOOL = {"type": "boolean"}
 TRANCHE_SCHEMA = {
     "type": "object",
     "properties": {
-        "label": _field(_STR),
-        "percent": _field(_NUM, nullable=True),
+        "label": _plain(_STR),
+        "percent": _plain(_NUM, nullable=True),
         "amount": _field(_NUM),
-        "trigger": _field(_STR),
+        "trigger": _plain(_STR),
         "due_rule": _field(_STR),
         "article_reference": _field(_STR),
     },
@@ -48,10 +57,10 @@ EXTRACTION_SCHEMA = {
             "properties": {
                 "legal_name": _field(_STR),
                 "address": _field(_STR),
-                "attention": _field(_STR, nullable=True),
-                "email": _field(_STR, nullable=True),
-                "vat_number": _field(_STR, nullable=True),
-                "uid": _field(_STR, nullable=True),
+                "attention": _plain(_STR, nullable=True),
+                "email": _plain(_STR, nullable=True),
+                "vat_number": _plain(_STR, nullable=True),
+                "uid": _plain(_STR, nullable=True),
             },
             "required": ["legal_name", "address", "attention", "email", "vat_number", "uid"],
             "additionalProperties": False,
@@ -59,8 +68,8 @@ EXTRACTION_SCHEMA = {
         "contract": {
             "type": "object",
             "properties": {
-                "date": _field(_STR),
-                "title": _field(_STR),
+                "date": _plain(_STR),
+                "title": _plain(_STR),
                 "reference": _field(_STR),
             },
             "required": ["date", "title", "reference"],
@@ -69,17 +78,17 @@ EXTRACTION_SCHEMA = {
         "fee": {
             "type": "object",
             "properties": {
-                "total_amount": _field(_NUM),
+                "total_amount": _plain(_NUM),
                 "currency": _field(_STR),
-                "vat_applicable": _field(_BOOL),
-                "vat_rate": _field(_NUM, nullable=True),
+                "vat_applicable": _plain(_BOOL),
+                "vat_rate": _plain(_NUM, nullable=True),
             },
             "required": ["total_amount", "currency", "vat_applicable", "vat_rate"],
             "additionalProperties": False,
         },
         "tranches": {"type": "array", "items": TRANCHE_SCHEMA},
-        "governing_law": _field(_STR, nullable=True),
-        "payment_currency": _field(_STR),
+        "governing_law": _plain(_STR, nullable=True),
+        "payment_currency": _plain(_STR),
     },
     "required": ["counterpart", "contract", "fee", "tranches", "governing_law", "payment_currency"],
     "additionalProperties": False,

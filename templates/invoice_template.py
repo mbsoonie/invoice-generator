@@ -124,16 +124,18 @@ def build_invoice(data: dict) -> Document:
     _set_table_borders(party_table)
     soonie = data["soonie"]
     counterpart = data["counterpart"]
+    soonie_extra = []
+    if soonie.get("register_number"):
+        soonie_extra.append(f"Companies Register No.: {soonie['register_number']}")
+    if soonie.get("vat_number"):
+        soonie_extra.append(f"VAT No.: {soonie['vat_number']}")
+    soonie_extra.append(f"Email: {soonie['email']}")
     _fill_party_cell(
         party_table.rows[0].cells[0],
         "From",
         soonie["legal_name"],
         soonie["address_lines"],
-        [
-            f"Companies Register No.: {soonie['register_number']}",
-            f"VAT No.: {soonie['vat_number']}",
-            f"Email: {soonie['email']}",
-        ],
+        soonie_extra,
     )
     bill_to_extra = []
     if counterpart.get("attn"):

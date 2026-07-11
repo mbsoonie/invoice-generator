@@ -33,6 +33,17 @@ def next_invoice_number(ledger_path: Path, pattern: str, year: int) -> str:
     return pattern.replace("{YYYY}", str(year)).replace("{NNN}", f"{counter:03d}")
 
 
+def find_prior_for_counterpart(ledger_path: Path, counterpart: str, exclude_invoice_no: str | None = None) -> list:
+    """Return ledger records previously issued to this counterpart, most recent first."""
+    matches = [
+        record
+        for record in load_ledger(ledger_path)
+        if record.get("counterpart", "").strip().lower() == counterpart.strip().lower()
+        and record.get("invoice_no") != exclude_invoice_no
+    ]
+    return list(reversed(matches))
+
+
 def find_duplicate(ledger_path: Path, counterpart: str, article_reference: str, contract_hash: str | None):
     """Return the matching ledger record if this counterpart + article + contract
     hash combination was already invoiced. Returns None if contract_hash is unknown

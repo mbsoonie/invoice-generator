@@ -24,6 +24,26 @@ def format_amount(value: float, currency: str) -> str:
     return f"{value:,.2f}"
 
 
+def resolve_bank(profile: dict, currency: str) -> dict:
+    """Pick the bank account a profile uses for a given invoice currency.
+
+    Profiles with a single "bank" key use it regardless of currency (e.g. Soonie
+    AG's one UBS account). Profiles with a "banks" key (currency -> bank dict)
+    hold separate real-world accounts per currency (e.g. Matteo's personal UBS
+    CHF account vs. Wise GBP account) — there is no safe generic fallback across
+    currencies for those, so an unconfigured currency is a hard error rather than
+    silently using the wrong account.
+    """
+    if "banks" in profile:
+        if currency not in profile["banks"]:
+            raise ValueError(
+                f"No bank account configured for {profile['legal_name']} in {currency} "
+                f"(configured: {', '.join(profile['banks'])})"
+            )
+        return profile["banks"][currency]
+    return profile["bank"]
+
+
 def suggest_invoice_number(pattern: str, year: int, counter: int) -> str:
     return pattern.replace("{YYYY}", str(year)).replace("{NNN}", f"{counter:03d}")
 
@@ -50,7 +70,7 @@ def next_available_path(output_dir: Path, filename: str) -> Path:
     return candidate
 
 
-def generate_invoice(form_data: dict, soonie_config: dict, output_dir: Path) -> Path:
+def generate_invoice(form_data: dict, profile: dict, output_dir: Path) -> Path:
     """Assemble the invoice document from form data and write it to disk.
 
     form_data keys:
@@ -63,9 +83,16 @@ def generate_invoice(form_data: dict, soonie_config: dict, output_dir: Path) -> 
       payment_terms_text: str
       payment_reference: str
       tranche_label: str  # used in the output filename
+
+    profile: the billing entity issuing the invoice — one of
+      config/soonie.yaml's `profiles` entries (e.g. Soonie AG or a personal
+      profile), with keys {legal_name, address, register_number, vat_number,
+      bank, signatory}. register_number/vat_number may be empty strings for
+      an individual, in which case those lines are omitted from the document.
     """
-    soonie = soonie_config["soonie"]
+    soonie = profile
     currency = form_data["currency"]
+    bank = resolve_bank(profile, currency)
 
     subtotal = sum(item["amount"] for item in form_data["line_items"])
     vat_amount = compute_vat_amount(subtotal, form_data["vat_rate"], form_data["vat_treatment"])
@@ -84,9 +111,13 @@ def generate_invoice(form_data: dict, soonie_config: dict, output_dir: Path) -> 
         "soonie": {
             "legal_name": soonie["legal_name"],
             "address_lines": [
-                soonie["address"]["line1"],
-                soonie["address"]["line2"],
-                f"{soonie['address']['postal_code']} {soonie['address']['city']}, {soonie['address']['country']}",
+                line
+                for line in [
+                    soonie["address"]["line1"],
+                    soonie["address"]["line2"],
+                    f"{soonie['address']['postal_code']} {soonie['address']['city']}, {soonie['address']['country']}",
+                ]
+                if line
             ],
             "register_number": soonie["register_number"],
             "vat_number": soonie["vat_number"],
@@ -106,10 +137,10 @@ def generate_invoice(form_data: dict, soonie_config: dict, output_dir: Path) -> 
         "total_due_formatted": f"{currency} {format_amount(total_due, currency)}",
         "payment_terms_text": form_data["payment_terms_text"],
         "bank": {
-            "account_holder": soonie["legal_name"],
-            "bank_name": soonie["bank"]["bank_name"],
-            "iban": soonie["bank"]["iban"],
-            "swift_bic": soonie["bank"]["swift_bic"],
+            "account_holder": bank["account_holder"],
+            "bank_name": bank["bank_name"],
+            "iban": bank["iban"],
+            "swift_bic": bank["swift_bic"],
         },
         "payment_reference": form_data["payment_reference"],
         "footer_contact_email": soonie["signatory"]["email"],
