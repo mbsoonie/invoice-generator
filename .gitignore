@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+output/*.docx
+contracts/*
+!contracts/.gitkeep
+data/invoices.json
+data/zefix_cache.json
+config/soonie.yaml
+*.docx
+streamlit_err.log
+streamlit_out.log
